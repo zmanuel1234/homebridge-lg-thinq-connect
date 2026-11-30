@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.1 - 2026-11-29
+
+No change to how the plugin works.
+
+- homebridge-lib 8.1.5.
+- Development only: the local test Homebridge no longer keeps the Homebridge UI's login file; three leftovers of Homebridge's plugin template are gone.
+
 ## 3.3.0 - 2026-11-28
 
 No change to how appliances work: the same accessories, LG requests, settings page and `lg-thinq-diagnostics` output as 3.2.0.
