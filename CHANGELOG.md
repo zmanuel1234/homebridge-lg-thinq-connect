@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.2 - 2026-12-01
+
+No change to how the plugin works.
+
+- The licence is now Apache-2.0, like the author's other plugins and the Homebridge plugin template (it was MIT).
+
 ## 3.3.1 - 2026-11-29
 
 No change to how the plugin works.
