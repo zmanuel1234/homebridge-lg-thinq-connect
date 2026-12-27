@@ -289,12 +289,16 @@ const HUMIDIFIER_TOGGLES: ToggleSpec[] = [
   ['moodLamp', 'moodLampState', 'mood-lamp', 'mood lamp'], ['display', 'light', 'display-light', 'display light'],
 ];
 
+const TARGET_DEBOUNCE_MS = 500;
+
 export class HumidityAppliance extends Powered {
   readonly tile: Service;
   private readonly kind: 'dehumidifier' | 'humidifier';
   private readonly range?: Range;
   private current = 0;
   private target = 50;
+  private targetTimer?: ReturnType<typeof setTimeout>;
+  private pendingTarget?: { raw: number; snapped: number };
 
   constructor(ctx: ApplianceContext, profile: unknown, kind: 'dehumidifier' | 'humidifier') {
     super(ctx, profile);
@@ -309,7 +313,10 @@ export class HumidityAppliance extends Powered {
     this.range = writable(desc) ? rangeOf(desc, 'w') : undefined;
     const threshold = kind === 'dehumidifier' ? C.RelativeHumidityDehumidifierThreshold : C.RelativeHumidityHumidifierThreshold;
     if (this.range) {
-      limit(this.tile.getCharacteristic(threshold), { minValue: this.range.min, maxValue: this.range.max, minStep: this.range.step })
+      // Apple Home's dehumidifier slider breaks with non-default minValue/maxValue/minStep
+      // (capping a 30–70 step 5 unit at 40%). Keep HAP defaults (0–100, step 1), as Home
+      // Assistant's HomeKit bridge does, and clamp/snap writes to this.range in setTarget().
+      limit(this.tile.getCharacteristic(threshold), { minValue: 0, maxValue: 100, minStep: 1 })
         .onSet((v) => this.setTarget(Number(v)));
     }
     this.speedCharacteristic(this.tile);
@@ -351,9 +358,49 @@ export class HumidityAppliance extends Powered {
     this.renderProblem();
   }
 
+  override stop(): void {
+    if (this.targetTimer) {
+      clearTimeout(this.targetTimer);
+      this.targetTimer = undefined;
+    }
+    this.pendingTarget = undefined;
+    super.stop();
+  }
+
   private setTarget(value: number): Promise<void> {
-    if (value === this.target) { return Promise.resolve(); }
-    return this.command(`Humidity target ${value}%`, { humidity: { targetHumidity: value } }).then(() => { this.target = value; });
+    if (!this.range) { return Promise.resolve(); }
+    const { min, max, step } = this.range;
+    const snapped = Math.min(max, Math.max(min, min + Math.round((value - min) / step) * step));
+    // HomeKit emits SET repeatedly while dragging a slider with no drag-end event;
+    // coalesce rapid updates into one LG command 500ms after the last change.
+    this.pendingTarget = { raw: value, snapped };
+    if (this.targetTimer) { clearTimeout(this.targetTimer); }
+    this.targetTimer = setTimeout(() => {
+      this.targetTimer = undefined;
+      void this.flushTarget();
+    }, TARGET_DEBOUNCE_MS);
+    this.targetTimer.unref?.();
+    return Promise.resolve();
+  }
+
+  private flushTarget(): Promise<void> {
+    const pending = this.pendingTarget;
+    this.pendingTarget = undefined;
+    if (!pending) { return Promise.resolve(); }
+    const { raw, snapped } = pending;
+    if (snapped === this.target) {
+      if (snapped !== raw) { this.update(undefined); }
+      return Promise.resolve();
+    }
+    return this.command(`Humidity target ${snapped}%`, { humidity: { targetHumidity: snapped } })
+      .then(() => {
+        this.target = snapped;
+        if (!this.pendingTarget && snapped !== raw) { this.update(undefined); }
+      })
+      .catch(() => {
+        // command() already logged the failure; restore the Home app slider to the real target
+        if (!this.pendingTarget) { this.update(undefined); }
+      });
   }
 }
 

@@ -148,8 +148,12 @@ function defineTests(hap: Hap): void {
     assert.equal(val(tile.getCharacteristic(C.Active)) === 1, ha.state === 'on', 'on/off');
     assert.equal(val(tile.getCharacteristic(C.CurrentRelativeHumidity)), Number(ha.attrs.current_humidity), 'humidity now');
     assert.equal(val(tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold)), Number(ha.attrs.humidity), 'target humidity');
-    assert.equal(tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold).props.minValue, Number(ha.attrs.min_humidity), 'lowest target');
-    assert.equal(tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold).props.maxValue, Number(ha.attrs.max_humidity), 'highest target');
+    // Home Assistant's own HomeKit bridge (type_humidifiers.py) exposes 0–100 step 1 and clamps in
+    // the write handler; the HA humidifier entity attributes hold the device's 30–70 limits.
+    const threshold = tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold);
+    assert.equal(threshold.props.minValue, 0, 'HAP default lowest target');
+    assert.equal(threshold.props.maxValue, 100, 'HAP default highest target');
+    assert.equal(threshold.props.minStep, 1, 'HAP default step');
     assert.equal(val(tile.getCharacteristic(C.CurrentHumidifierDehumidifierState)) === C.CurrentHumidifierDehumidifierState.DEHUMIDIFYING,
       /DRYING/.test(ha.attrs.action), 'drying');
   });

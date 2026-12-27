@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.3.3 - 2026-12-28
+
+Fixes the Apple Home humidity target slider on dehumidifiers and humidifiers.
+
+- Expose standard HAP bounds (`0–100%`, step `1`) on `RelativeHumidityDehumidifierThreshold` and `RelativeHumidityHumidifierThreshold` (matching Home Assistant's HomeKit bridge) so Apple Home no longer caps a `30–70%` step `5` dehumidifier at `40%`, while clamping and snapping writes to the appliance's supported range and step.
+- Debounce rapid humidity slider drags (`500 ms` trailing) so dragging sends a single command to LG once the slider settles instead of queueing intermediate steps, and cancel any pending write on `stop()`.
+
 ## 3.3.2 - 2026-12-01
 
 No change to how the plugin works.

@@ -3,7 +3,7 @@
 // Home Assistant's sample data (test/fixtures/ha); the rest are built from LG's documented
 // property names.
 import { ThinQError } from '../src/api.js';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -328,18 +328,91 @@ function defineTests(hap: Hap): void {
   });
 
   test('dehumidifier: humidity now and target from real data, its two fan speeds, the full-tank alert', async () => {
-    const { part, accessory, sent } = make('DEVICE_DEHUMIDIFIER', fixture('dehumidifier', 'profile'), 'Basement');
-    part.update(fixture('dehumidifier', 'status'));
-    const tile = accessory.getServiceById(S.HumidifierDehumidifier, 'humidity')!;
-    assert.equal(val(tile.getCharacteristic(C.CurrentRelativeHumidity)), 80);
-    assert.equal(val(tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold)), 55);
-    assert.equal(tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold).props.minStep, 5);
-    assert.equal(val(tile.getCharacteristic(C.CurrentHumidifierDehumidifierState)), C.CurrentHumidifierDehumidifierState.DEHUMIDIFYING);
-    assert.equal(val(tile.getCharacteristic(C.RotationSpeed)), 100, 'HIGH of LOW/HIGH');
-    await write(tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold), 45);
-    await write(tile.getCharacteristic(C.RotationSpeed), 40);
-    assert.deepEqual(sent, [{ humidity: { targetHumidity: 45 } }, { airFlow: { windStrengthLevel: 'LOW' } }]);
-    assert.ok(accessory.getServiceById(S.ContactSensor, 'problem'), 'WATER_IS_FULL in its alerts');
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const { part, accessory, sent } = make('DEVICE_DEHUMIDIFIER', fixture('dehumidifier', 'profile'), 'Basement');
+      part.update(fixture('dehumidifier', 'status'));
+      const tile = accessory.getServiceById(S.HumidifierDehumidifier, 'humidity')!;
+      assert.equal(val(tile.getCharacteristic(C.CurrentRelativeHumidity)), 80);
+      const threshold = tile.getCharacteristic(C.RelativeHumidityDehumidifierThreshold);
+      assert.equal(val(threshold), 55);
+      assert.deepEqual(
+        { minValue: threshold.props.minValue, maxValue: threshold.props.maxValue, minStep: threshold.props.minStep },
+        { minValue: 0, maxValue: 100, minStep: 1 },
+      );
+      assert.equal(val(tile.getCharacteristic(C.CurrentHumidifierDehumidifierState)), C.CurrentHumidifierDehumidifierState.DEHUMIDIFYING);
+      assert.equal(val(tile.getCharacteristic(C.RotationSpeed)), 100, 'HIGH of LOW/HIGH');
+      await write(threshold, 45);
+      await write(tile.getCharacteristic(C.RotationSpeed), 40);
+      assert.deepEqual(sent, [{ airFlow: { windStrengthLevel: 'LOW' } }], 'humidity target waits for debounce');
+      mock.timers.tick(500);
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.deepEqual(sent, [{ airFlow: { windStrengthLevel: 'LOW' } }, { humidity: { targetHumidity: 45 } }]);
+      assert.ok(accessory.getServiceById(S.ContactSensor, 'problem'), 'WATER_IS_FULL in its alerts');
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  test('dehumidifier: target humidity debounces slider drags (500ms), snaps, clamps, and cancels on stop', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const { part, accessory, sent } = make('DEVICE_DEHUMIDIFIER', fixture('dehumidifier', 'profile'), 'Basement');
+      part.update(fixture('dehumidifier', 'status')); // starts at targetHumidity 55
+      const threshold = accessory.getServiceById(S.HumidifierDehumidifier, 'humidity')!.getCharacteristic(C.RelativeHumidityDehumidifierThreshold);
+      const flush = async (ms = 500) => {
+        mock.timers.tick(ms);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      };
+
+      // Rapid drag coalesces into a single command 500ms after the last write
+      await write(threshold, 35);
+      mock.timers.tick(300);
+      await write(threshold, 40);
+      mock.timers.tick(300);
+      await write(threshold, 48);
+      mock.timers.tick(300);
+      await write(threshold, 62); // snaps to 60
+      assert.deepEqual(sent, [], 'nothing sent while still dragging');
+      await flush(499);
+      assert.deepEqual(sent, [], 'nothing sent before 500ms elapses');
+      await flush(1);
+      assert.deepEqual(sent, [{ humidity: { targetHumidity: 60 } }]);
+      assert.equal(val(threshold), 60);
+
+      // Snap to current target sends no duplicate command and restores slider
+      await write(threshold, 58); // snaps to 60 (already at 60)
+      await flush();
+      assert.equal(sent.length, 1);
+      assert.equal(val(threshold), 60);
+
+      // Low and high clamping
+      await write(threshold, 20);
+      await flush();
+      assert.equal(val(threshold), 30);
+      await write(threshold, 85);
+      await flush();
+      assert.equal(val(threshold), 70);
+      await write(threshold, 80); // clamps to 70 (already at 70): no duplicate command
+      await flush();
+      assert.equal(val(threshold), 70);
+      assert.deepEqual(sent, [
+        { humidity: { targetHumidity: 60 } },
+        { humidity: { targetHumidity: 30 } },
+        { humidity: { targetHumidity: 70 } },
+      ]);
+
+      // stop() cancels any pending debounced command
+      await write(threshold, 45);
+      part.stop();
+      await flush(1000);
+      assert.equal(sent.length, 3);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   test('humidifier: the humidifier mode of the same tile', () => {
