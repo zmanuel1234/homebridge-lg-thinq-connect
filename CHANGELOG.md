@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.3.3 - 2027-01-01
+
+- "Finished" notifies once per load when LG's "complete" alert comes before the machine has stopped (a dryer cooling down, a washer's last spin). It turned off at the next check and on again at the end, which sent a second notification.
+
 ## 3.3.2 - 2026-12-01
 
 No change to how the plugin works.

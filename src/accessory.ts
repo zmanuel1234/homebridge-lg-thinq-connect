@@ -335,9 +335,12 @@ export class LaundryAccessory {
       this.dryFinished(false);
     }
     if (next && (next.running || next.paused)) {
-      // A new cycle (or a resumed one): earlier finishes and alerts no longer apply
+      // A new cycle (or a resumed one): earlier finishes and alerts no longer apply. LG can say
+      // "complete" while the last minutes still run (cooling down): the same cycle going on near its
+      // end keeps that finish, or "finished" would turn off and on again, with a second notification
+      const goingOn = next.running && !!prev?.running && next.remaining <= EARLY_ALERT_LEFT;
       this.clearHold();
-      this.finishedAlert = false;
+      if (!goingOn) { this.finishedAlert = false; }
       this.problemAlert = '';
     } else if (next && next.state === 'POWER_OFF') {
       // Switched off: alerts end (an inferred finish still shows briefly)

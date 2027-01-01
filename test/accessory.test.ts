@@ -779,6 +779,31 @@ function defineTests(hap: Hap): void {
     assert.equal(value(other.laundry.valve.getCharacteristic(C.Active)), C.Active.INACTIVE, 'refused: not shown as started');
   });
 
+  test('LG\'s "complete" alert while still cooling down: finished turns on once, not again at the end', () => {
+    const dryerUnit = laundryUnits('DEVICE_DRYER', realDevices()[1].profile)[0];
+    const { laundry } = setup({ name: 'Dryer' }, undefined, dryerUnit);
+    const changes: unknown[] = [];
+    laundry.doneSensor.getCharacteristic(C.ContactSensorState).on('change', (c: { newValue: unknown }) => changes.push(c.newValue));
+    const { CONTACT_DETECTED: closed, CONTACT_NOT_DETECTED: open } = C.ContactSensorState;
+    laundry.update(running({ state: 'COOLING', remaining: 300 }));
+    laundry.alert('finished', 'DRYING_IS_COMPLETE');
+    laundry.update(running({ state: 'COOLING', remaining: 240 })); // the check 2 s after an alert
+    laundry.update(status({ state: 'END', done: true }));
+    assert.deepEqual(changes, [open], 'one notification');
+    // The next load ends it, also when everything in between was missed
+    laundry.update(running({ remaining: 3000 }));
+    assert.deepEqual(changes, [open, closed]);
+  });
+
+  test('a next cycle seen straight after an early "complete" alert turns finished off', () => {
+    const { laundry } = setup();
+    laundry.update(running({ state: 'SPINNING', remaining: 60 }));
+    laundry.alert('finished', 'WASHING_IS_COMPLETE');
+    assert.equal(on(laundry.doneSensor), C.OccupancyDetected.OCCUPANCY_DETECTED);
+    laundry.update(running({ remaining: 3000 }));
+    assert.equal(on(laundry.doneSensor), C.OccupancyDetected.OCCUPANCY_NOT_DETECTED);
+  });
+
   test('a start sent from the Home app shows at once and isn\'t sent again while LG catches up (dryer: 7 s, four extra starts)', async () => {
     const { laundry, sent } = setup({ allowControl: true });
     const active = laundry.valve.getCharacteristic(C.Active);
