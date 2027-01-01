@@ -828,9 +828,9 @@ export class LaundryAccessory {
   private async setActive(value: CharacteristicValue): Promise<void> {
     const s = this.status;
     const wantOn = value === 1 || value === true;
-    if (wantOn === !!s?.running) { return; }
-    // Already sent, LG hasn't reported it yet: don't send it again
-    if (this.pending && this.pending.on === wantOn && Date.now() <= this.pending.until) { return; }
+    // Compared with what the tile shows, which includes a start or pause LG hasn't reported yet:
+    // the same again isn't sent, but changing your mind is (a pause right after a start)
+    if (wantOn === this.shownOn(s)) { return; }
     if (this.ovenThermostat && wantOn) {
       // An oven starts from its thermostat, always with a temperature and mode
       if (s?.paused) { this.refuse('The oven is paused: resume it at the oven.'); }
@@ -844,9 +844,19 @@ export class LaundryAccessory {
     if (wantOn && !s?.paused && s?.programTime && this.unit.kind === 'washer') {
       this.startCheck = { programTime: s.programTime, until: Date.now() + START_CHECK_MS };
     }
-    await this.sendPayload(operationPayload(this.unit, operation), `Sent ${wantOn ? (s?.paused ? 'resume' : 'start') : 'pause'}.`, operation);
-    // Sent (or LG didn't confirm): show it until LG reports it
-    this.pending = { on: wantOn, until: Date.now() + PENDING_MS };
+    // Shown from now until LG reports it, so a second tap while LG is still answering isn't sent again
+    const before = this.pending;
+    const mine = { on: wantOn, until: Date.now() + PENDING_MS };
+    this.pending = mine;
+    try {
+      await this.sendPayload(operationPayload(this.unit, operation), `Sent ${wantOn ? (s?.paused ? 'resume' : 'start') : 'pause'}.`, operation);
+    } catch (err) {
+      // Refused: back to what was shown before, unless another tap came meanwhile
+      if (this.pending === mine) { this.pending = before; }
+      throw err;
+    }
+    // Sent (or LG didn't confirm): LG gets the full time to report it
+    mine.until = Date.now() + PENDING_MS;
     this.render();
   }
 

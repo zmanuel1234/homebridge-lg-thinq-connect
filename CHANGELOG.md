@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.3 - 2027-01-01
+
+- Pausing right after a start from the Home app (or resuming right after a pause), before LG has reported the first tap, now reaches the machine. It was ignored without an error, and the machine carried on.
+- A second tap while LG is still answering the first no longer sends the same command twice.
+
 ## 3.3.2 - 2026-12-01
 
 No change to how the plugin works.
