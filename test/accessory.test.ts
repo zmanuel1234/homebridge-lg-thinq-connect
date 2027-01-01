@@ -57,6 +57,13 @@ function defineTests(hap: Hap): void {
       acc, laundry, lines, sent,
       refreshes: () => refreshes,
       failSends: (err: Error) => { sendResult = () => Promise.reject(err); },
+      /** LG doesn't answer commands until the returned function is called. */
+      holdSends: () => {
+        let answer = (): void => {};
+        const held = new Promise<void>((done) => { answer = done; });
+        sendResult = () => held;
+        return () => answer();
+      },
     };
   }
 
@@ -777,6 +784,40 @@ function defineTests(hap: Hap): void {
     await assert.rejects(other.laundry.valve.getCharacteristic(C.Active).handleSetRequest(1));
     assert.ok(other.lines.some((l) => l.startsWith('warn: [Washer] LG refused START')));
     assert.equal(value(other.laundry.valve.getCharacteristic(C.Active)), C.Active.INACTIVE, 'refused: not shown as started');
+  });
+
+  test('changing your mind before LG reports the first tap: both commands are sent, in order', async () => {
+    const { laundry, sent } = setup({ allowControl: true });
+    const active = laundry.valve.getCharacteristic(C.Active);
+    const ops = () => sent.map((p) => (p.operation as Record<string, string>).washerOperationMode);
+    laundry.update(status({ state: 'INITIAL', remoteControl: true }));
+    await write(active, C.Active.ACTIVE);
+    assert.equal(await write(active, C.Active.INACTIVE), undefined);
+    assert.deepEqual(ops(), ['START', 'STOP'], 'paused right after a start LG has not reported');
+    laundry.update(running({ remoteControl: true }));
+    await write(active, C.Active.INACTIVE);
+    assert.equal(await write(active, C.Active.ACTIVE), undefined);
+    assert.deepEqual(ops(), ['START', 'STOP', 'STOP', 'START'], 'resumed right after a pause LG has not reported');
+  });
+
+  test('a second tap while LG is still answering the first isn\'t sent; a refused start can be tried again', async () => {
+    const { laundry, sent, holdSends } = setup({ allowControl: true });
+    const active = laundry.valve.getCharacteristic(C.Active);
+    laundry.update(status({ state: 'INITIAL', remoteControl: true }));
+    const answer = holdSends();
+    const first = write(active, C.Active.ACTIVE);
+    const second = write(active, C.Active.ACTIVE);
+    answer();
+    await Promise.all([first, second]);
+    assert.equal(sent.length, 1);
+
+    const other = setup({ allowControl: true });
+    const tile = other.laundry.valve.getCharacteristic(C.Active);
+    other.laundry.update(status({ state: 'INITIAL', remoteControl: true }));
+    other.failSends(new ThinQError(400, '2305', 'Not now'));
+    await write(tile, C.Active.ACTIVE);
+    await write(tile, C.Active.ACTIVE);
+    assert.equal(other.sent.length, 2, 'a refused start is not remembered as running');
   });
 
   test('a start sent from the Home app shows at once and isn\'t sent again while LG catches up (dryer: 7 s, four extra starts)', async () => {
