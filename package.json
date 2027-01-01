@@ -1,7 +1,7 @@
 {
   "name": "homebridge-lg-thinq-connect",
   "displayName": "LG ThinQ Connect",
-  "version": "3.3.2",
+  "version": "3.3.3",
   "description": "LG ThinQ appliances in HomeKit: washers and dryers (time left, cycle-done and error alerts), air conditioners, dehumidifiers and range hoods. Uses LG's official ThinQ Connect API.",
   "author": "Manuel Zamfir",
   "license": "Apache-2.0",
