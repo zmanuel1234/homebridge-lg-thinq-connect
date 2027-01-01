@@ -435,7 +435,7 @@ To save the plugin's lines from the log on a Raspberry Pi with the official imag
 because grep otherwise takes the log for a binary file).
 
 **Reporting a problem.** Open a
-[bug report](https://github.com/zmanuel1234/homebridge-lg-thinq-connect/issues/new?template=problem.yml)
+[bug report](https://github.com/zmanuel1234/homebridge-lg-thinq-connect/issues/new?template=bug-report.yml)
 with the versions, what you did, and the plugin's log lines (debug logging helps). For a problem
 with one appliance's data, also press **Copy diagnostics** in the plugin's settings: it collects
 what LG says about each appliance, with device IDs, serial numbers and the token removed, and
@@ -486,8 +486,8 @@ This plugin can run next to [homebridge-lg-thinq](https://github.com/nVuln/homeb
    | homebridge-lg-thinq | This plugin |
    |---|---|
    | Washer/dryer valve (time left) | The same kind of tile, `<name>` |
-   | "Program finished" sensor (`washer_trigger`) | `<name> Done` (always on) |
-   | Tub clean event (`washer_tub_clean`) | `<name> Tub Clean`, after the cycles you set |
+   | "Program finished" sensor (`washer_trigger`) | `<name> Finished` (always on) |
+   | Tub clean event (`washer_tub_clean`) | `<name> Tub Clean Due`, after the cycles you set |
    | Door lock (`washer_door_lock`) | Not available: LG's official API doesn't report it |
    | AC options (`ac_mode`, `ac_swing_mode`, `ac_temperature_sensor`) | **Options per appliance** |
    | Fridge express/eco switches | The same switches, added automatically |
