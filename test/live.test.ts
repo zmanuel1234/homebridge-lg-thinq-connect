@@ -2,13 +2,15 @@
 // messages, the saved certificate, and reconnecting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { connect } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { connect, type AddressInfo } from 'node:net';
+import { createServer } from 'node:tls';
 import { mkdtempSync, readFileSync, statSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Logging } from 'homebridge';
 import { ThinQClient, clientIdFor } from '../src/api.js';
-import { LiveUpdates, type LiveMessage, type LiveOptions } from '../src/live.js';
+import { defaultConnect, LiveUpdates, type LiveMessage, type LiveOptions } from '../src/live.js';
 import { FakeLG } from './fake-lg.js';
 import { FakeBroker } from './fake-broker.js';
 
@@ -143,6 +145,27 @@ test('a real key and certificate request is accepted by the stand-in LG', async 
   assert.match(s.lg.certificates[0], /^-----BEGIN CERTIFICATE REQUEST-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE REQUEST-----\n$/);
   const saved = JSON.parse(readFileSync(s.storageFile, 'utf8')) as { privateKeyPem: string };
   assert.match(saved.privateKeyPem, /^-----BEGIN PRIVATE KEY-----/);
+});
+
+test('the real connection checks the server\'s certificate: one that isn\'t trusted is refused', async (t) => {
+  // Every other test connects over plain TCP; this is the connection the plugin really uses
+  const dir = mkdtempSync(join(tmpdir(), 'lg-tls-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+    '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem')], { stdio: 'ignore' });
+  const key = readFileSync(join(dir, 'key.pem'), 'utf8');
+  const cert = readFileSync(join(dir, 'cert.pem'), 'utf8');
+  const server = createServer({ key, cert });
+  server.on('tlsClientError', () => {});
+  await new Promise<void>((done) => server.listen(0, 'localhost', done));
+  t.after(() => server.close());
+  const socket = defaultConnect({ host: 'localhost', port: (server.address() as AddressInfo).port },
+    { privateKeyPem: key, certificatePem: cert, topic: 'x' });
+  t.after(() => socket.destroy());
+  const outcome = await new Promise<string>((done) => {
+    socket.once('secureConnect', () => done('accepted'));
+    socket.once('error', (err: NodeJS.ErrnoException) => done(err.code ?? err.message));
+  });
+  assert.equal(outcome, 'DEPTH_ZERO_SELF_SIGNED_CERT');
 });
 
 test('an internet outage (LG\'s route failing) keeps a good certificate', async (t) => {
