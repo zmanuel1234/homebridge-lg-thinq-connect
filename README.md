@@ -250,8 +250,9 @@ updates work. If LG can't be reached, the appliances stay in the Home app; after
 checks washers, dryers and other cycle appliances show a fault, and the other types keep their last
 values. The plugin keeps trying. If the appliance list can't be fetched at startup, nothing is
 removed from the Home app, and a tap on an appliance that isn't set up yet gets "No Response". An
-appliance missing from LG's list is removed only after three lists in a row leave it out (it shows
-a fault meanwhile); an appliance in the ignore list is removed right away.
+appliance missing from LG's list is removed only after three lists in a row leave it out
+(meanwhile washers, dryers and other cycle appliances show a fault, and a tap gets "No Response");
+an appliance in the ignore list is removed right away.
 
 The plugin's only dependency is Homebridge's own helper for the settings page. It talks to LG's
 API and message server directly, with the requests and headers LG documents and uses in its own

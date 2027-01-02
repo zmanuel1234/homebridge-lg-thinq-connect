@@ -57,6 +57,7 @@ function defineTests(hap: Hap): void {
       acc, laundry, lines, sent,
       refreshes: () => refreshes,
       failSends: (err: Error) => { sendResult = () => Promise.reject(err); },
+      okSends: () => { sendResult = () => Promise.resolve({}); },
     };
   }
 
@@ -345,6 +346,33 @@ function defineTests(hap: Hap): void {
     await Promise.all([heat(c.laundry, true), heat(c.laundry, true)]);
     await heat(c.laundry, true);
     assert.equal(c.sent.length, 1);
+    // The oven's main tile: off right after on also cancels or stops (LG doesn't report running yet)
+    const valve = (l: LaundryAccessory, x: ReturnType<typeof setup>) => x.acc.getService(S.Valve)!.getCharacteristic(C.Active);
+    const e = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    e.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    const tileStart = valve(e.laundry, e).handleSetRequest(1);
+    await new Promise((r) => setTimeout(r, 50));
+    await valve(e.laundry, e).handleSetRequest(0);
+    await tileStart;
+    assert.deepEqual(e.sent, [], 'the main tile\'s off cancelled the waiting start');
+    await valve(e.laundry, e).handleSetRequest(1);
+    assert.equal(e.sent.length, 1);
+    await valve(e.laundry, e).handleSetRequest(0);
+    assert.deepEqual(e.sent.at(-1), STOP, 'the main tile\'s off stopped a start LG doesn\'t report yet');
+    // An idle oven's main tile off does nothing, as before
+    await valve(e.laundry, e).handleSetRequest(0);
+    assert.equal(e.sent.length, 2);
+    // LG refusing the start: it doesn't count as started, so heat again sends it, and off sends nothing
+    const f = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    f.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    f.failSends(new ThinQError(400, '2302', 'Not possible'));
+    await assert.rejects(heat(f.laundry, true));
+    await heat(f.laundry, false);
+    assert.equal(f.sent.length, 1, 'no STOP after a refused start');
+    f.okSends();
+    await heat(f.laundry, true);
+    assert.equal(f.sent.length, 2);
+    assert.equal((f.sent[1].operation as { ovenOperationMode: string }).ovenOperationMode, 'START', 'sent again after the refusal');
     // Homebridge stopping while a start waits: it isn't sent afterwards
     const d = setup({ name: 'Oven', allowControl: true }, undefined, lower);
     d.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));

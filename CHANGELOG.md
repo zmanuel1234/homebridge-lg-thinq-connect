@@ -4,8 +4,8 @@
 
 Fixes from Homebridge's code review.
 
-- **Fixed: turning an oven off right after starting it did nothing.** Off compared the tap with the oven's last state from LG, which is still "not running" just after a start, so STOP wasn't sent, and a start still waiting (up to 0.4 s for a temperature from the same scene) wasn't cancelled: the oven heated anyway. Now off cancels a waiting start, and sends STOP for a start sent moments ago that LG doesn't report yet. A second start in that time isn't sent twice.
-- **An appliance missing from LG's list stays in the Home app** until three lists in a row leave it out (an empty list already needed three). Meanwhile it shows a fault, and it's set up again as soon as LG lists it. It was removed at once, with its room and automations. An ignored appliance is still removed right away.
+- **Fixed: turning an oven off right after starting it did nothing**, from its thermostat or its main tile. Off compared the tap with the oven's last state from LG, which is still "not running" just after a start, so STOP wasn't sent, and a start still waiting (up to 0.4 s for a temperature from the same scene) wasn't cancelled: the oven heated anyway. Now off cancels a waiting start, and sends STOP for a start sent moments ago that LG doesn't report yet. A second start in that time isn't sent twice, and a start LG refused doesn't count: heat sends it again.
+- **An appliance missing from LG's list stays in the Home app** until three lists in a row leave it out (an empty list already needed three, and doesn't count here). Meanwhile washers, dryers and other cycle appliances show a fault, and it's set up again as soon as LG lists it. It was removed at once, with its room and automations. An ignored appliance is still removed right away.
 - **A tap on an appliance that isn't set up yet** (LG couldn't be reached at startup, or didn't list it) gets "No Response" and a log line instead of nothing.
 - **The log says what the Home app shows** when an appliance is unreachable: washers, dryers and other cycle appliances show a fault; the other types keep their last values (the log said "a fault" for all).
 

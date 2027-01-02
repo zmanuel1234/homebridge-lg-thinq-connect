@@ -233,6 +233,8 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
   private readonly missing = new Map<string, number>();
   private missingTimer: NodeJS.Timeout | undefined;
   private missingTries = 0;
+  /** Accessories given "No Response" handlers by notReady, until their appliance is set up. */
+  private readonly notReadyMarked = new Set<string>();
   stopped = false;
 
   constructor(log: Logging, config: PlatformConfig | undefined, api: API, client?: Client) {
@@ -366,9 +368,10 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
     const { Characteristic: C, HapStatusError, HAPStatus, Perms } = this.api.hap;
     for (const acc of accessories) {
       if (this.machines.some((m) => m.parts.some((p) => p.accessory === acc))) { continue; }
+      this.notReadyMarked.add(acc.UUID);
       for (const service of acc.services) {
         for (const ch of service.characteristics) {
-          if (!ch.props.perms.includes(Perms.PAIRED_WRITE) || ch.UUID === C.ConfiguredName.UUID) { continue; }
+          if (!ch.props.perms.includes(Perms.PAIRED_WRITE) || ch.UUID === C.ConfiguredName.UUID || ch.UUID === C.Identify.UUID) { continue; }
           ch.onSet(() => {
             this.log.warn(`[${acc.displayName}] Not set up yet, as LG couldn't be reached or didn't list it: the tap was ignored. `
               + 'It is tried again shortly.');
@@ -379,12 +382,23 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
     }
   }
 
+  /** Before an appliance is set up: takes notReady's handlers off its accessories, so none is left behind. */
+  private clearNotReady(deviceId: string): void {
+    for (const acc of this.cached.values()) {
+      if (acc.context.deviceId !== deviceId || !this.notReadyMarked.delete(acc.UUID)) { continue; }
+      for (const service of acc.services) {
+        for (const ch of service.characteristics) { ch.removeOnSet(); }
+      }
+    }
+  }
+
   private removeMissing(accessories: PlatformAccessory<LaundryContext>[], missing: boolean): void {
     if (!accessories.length) { return; }
     this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, accessories);
     for (const a of accessories) {
       this.cached.delete(a.UUID);
       this.missing.delete(a.UUID);
+      this.notReadyMarked.delete(a.UUID);
       this.log.info(missing
         ? `Removed "${a.displayName}": LG hasn't listed it ${EMPTY_LISTINGS_TO_REMOVE} times in a row, so it's no longer on the account.`
         : `Removed "${a.displayName}": it's ignored in the settings, or no longer supported.`);
@@ -430,6 +444,12 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
       devices = await this.client.devices();
     } catch (err) {
       this.log.debug(`Couldn't list your LG appliances to check for missing ones: ${(err as Error).message}`);
+      this.scheduleMissingCheck();
+      return;
+    }
+    if (this.stopped) { return; }
+    // An empty list may be a passing LG problem: it isn't counted against any appliance
+    if (!devices.length) {
       this.scheduleMissingCheck();
       return;
     }
@@ -486,6 +506,7 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
         if (this.live) { await this.live.addDevice(device.deviceId); } else { this.startLive(); }
       } catch (err) {
         this.log.debug(`[${device.deviceInfo.alias}] Still couldn't set it up: ${(err as Error).message}`);
+        this.notReady([...this.cached.values()].filter((a) => a.context.deviceId === device.deviceId));
         this.failedSetups.push(device);
       }
     }
@@ -554,6 +575,7 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
   }
 
   private async setupLaundry(device: Device, active: Set<string>): Promise<void> {
+    this.clearNotReady(device.deviceId);
     const { alias, deviceType, modelName } = device.deviceInfo;
     const profile = await this.client!.profile(device.deviceId);
     const units = laundryUnits(deviceType, profile);
@@ -610,6 +632,7 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
 
   /** Any other appliance type (experimental): one accessory with the mapping for its type. */
   private async setupOther(device: Device, active: Set<string>): Promise<void> {
+    this.clearNotReady(device.deviceId);
     const { alias, deviceType, modelName } = device.deviceInfo;
     const profile = await this.client!.profile(device.deviceId);
     const mapping = mappingFor(deviceType, profile);

@@ -786,8 +786,16 @@ export class LaundryAccessory {
     const mode = this.ovenMode;
     const payload = ovenStartPayload(this.unit, this.ovenTarget, mode, this.ovenPrefersF);
     const t = payload.temperature as { targetTemperature: number; unit: string };
-    this.ovenStartedAt = Date.now();
-    await this.sendPayload(payload, `${label}: ${mode ? `${stateLabel(mode).toLowerCase()}, ` : ''}${t.targetTemperature} °${t.unit}.`, 'START');
+    const at = Date.now();
+    this.ovenStartedAt = at;
+    try {
+      await this.sendPayload(payload, `${label}: ${mode ? `${stateLabel(mode).toLowerCase()}, ` : ''}${t.targetTemperature} °${t.unit}.`, 'START');
+    } catch (err) {
+      // Refused by LG: not started, so a tap on heat sends it again and an off sends nothing. (A start
+      // LG didn't confirm returns normally: it may well have started, so it still counts.)
+      if (this.ovenStartedAt === at) { this.ovenStartedAt = 0; }
+      throw err;
+    }
   }
 
   /**
@@ -853,6 +861,9 @@ export class LaundryAccessory {
   private async setActive(value: CharacteristicValue): Promise<void> {
     const s = this.status;
     const wantOn = value === 1 || value === true;
+    // An oven's off right after a start: LG doesn't report it running yet, so the check below would
+    // drop it; setOvenHeat cancels a waiting start or stops a just-sent one (and otherwise does nothing)
+    if (this.ovenThermostat && !wantOn && !s?.running && !s?.paused) { return this.setOvenHeat(false); }
     if (wantOn === !!s?.running) { return; }
     // Already sent, LG hasn't reported it yet: don't send it again
     if (this.pending && this.pending.on === wantOn && Date.now() <= this.pending.until) { return; }

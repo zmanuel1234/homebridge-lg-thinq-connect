@@ -203,12 +203,24 @@ function defineTests(hap: Hap): void {
     const hb = await homebridge(t);
     await hb.start();
     const cached = hb.calls.registered.splice(0);
+    hb.lg.devices[0].state = [{ runState: { currentState: 'RUNNING' }, timer: { remainHour: 0, remainMinute: 30 },
+      remoteControlEnable: { remoteControlEnabled: true }, location: { locationName: 'MAIN' } }];
     hb.lg.failWith = [503, '', 'Service unavailable'];
-    await hb.start(cached);
+    const platform = await hb.start(cached, { allowControl: true });
     const valve = cached[0].getService(S.Valve)!;
     await assert.rejects(valve.getCharacteristic(C.Active).handleSetRequest(1));
     assert.ok(hb.lines.some((l) => l.startsWith('warn: [Front Load Washer] Not set up yet')));
     assert.equal(hb.lg.requests.filter((r) => r.method === 'POST').length, 0, 'nothing sent to LG');
+    // LG back: set up on the same accessories, with nothing of the "No Response" handlers left
+    hb.lg.failWith = null;
+    await platform.discover();
+    assert.equal(hb.calls.registered.length, 0, 'no new accessories');
+    const identify = cached[0].getService(S.AccessoryInformation)!.getCharacteristic(C.Identify);
+    await identify.handleSetRequest(true);
+    await valve.getCharacteristic(C.SetDuration).handleSetRequest(600);
+    await valve.getCharacteristic(C.Active).handleSetRequest(0);
+    assert.equal(hb.lg.requests.filter((r) => r.method === 'POST').length, 1, 'the tap (pause) reaches LG now');
+    assert.equal(hb.lines.filter((l) => l.includes('Not set up yet')).length, 1, 'no refusals after setup');
   });
 
   const until = async (check: () => boolean): Promise<void> => {
