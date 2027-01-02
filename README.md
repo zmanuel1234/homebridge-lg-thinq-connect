@@ -6,6 +6,7 @@
 
 [![npm](https://img.shields.io/npm/v/homebridge-lg-thinq-connect)](https://www.npmjs.com/package/homebridge-lg-thinq-connect)
 [![npm downloads](https://img.shields.io/npm/dt/homebridge-lg-thinq-connect)](https://www.npmjs.com/package/homebridge-lg-thinq-connect)
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-lg-thinq-connect.json&style=flat&logo=homebridge&logoColor=white)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![CI](https://github.com/zmanuel1234/homebridge-lg-thinq-connect/actions/workflows/ci.yml/badge.svg)](https://github.com/zmanuel1234/homebridge-lg-thinq-connect/actions/workflows/ci.yml)
 [![license](https://img.shields.io/github/license/zmanuel1234/homebridge-lg-thinq-connect)](LICENSE)
 [![Sponsor](https://img.shields.io/badge/Sponsor-zmanuel1234-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/zmanuel1234)
