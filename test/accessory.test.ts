@@ -373,6 +373,25 @@ function defineTests(hap: Hap): void {
     await heat(f.laundry, true);
     assert.equal(f.sent.length, 2);
     assert.equal((f.sent[1].operation as { ovenOperationMode: string }).ovenOperationMode, 'START', 'sent again after the refusal');
+    // A refused temperature right after a start that worked: off still stops the oven
+    const g = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    g.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    await heat(g.laundry, true);
+    g.failSends(new ThinQError(400, '2302', 'Not possible'));
+    await assert.rejects(setTemp(g.laundry, 200));
+    g.okSends();
+    await valve(g.laundry, g).handleSetRequest(0);
+    assert.deepEqual(g.sent.at(-1), STOP, 'stopped, though the temperature after the start was refused');
+    // A refused STOP right after a start: another off tries again
+    const h = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    h.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    await heat(h.laundry, true);
+    h.failSends(new ThinQError(400, '2302', 'Not possible'));
+    await assert.rejects(heat(h.laundry, false));
+    h.okSends();
+    await heat(h.laundry, false);
+    assert.equal(h.sent.length, 3);
+    assert.deepEqual(h.sent.at(-1), STOP, 'the second off sent STOP again');
     // Homebridge stopping while a start waits: it isn't sent afterwards
     const d = setup({ name: 'Oven', allowControl: true }, undefined, lower);
     d.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));

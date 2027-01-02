@@ -371,6 +371,29 @@ function defineTests(hap: Hap): void {
     assert.equal(hb.lg.requests.length, requests);
   });
 
+  test('an empty list while an appliance is missing isn\'t counted against it', async (t) => {
+    const hb = await homebridge(t);
+    await hb.start();
+    const cached = hb.calls.registered.splice(0);
+    const all = [...hb.lg.devices];
+    hb.lg.devices = all.filter((d) => d.deviceInfo.alias !== 'Dryer');
+    const platform = await hb.start(cached);
+    hb.lg.devices = [];
+    await platform.checkMissing();
+    await platform.checkMissing();
+    assert.equal(hb.calls.unregistered.length, 0, 'two empty lists after one without it: kept');
+    hb.lg.devices = all.filter((d) => d.deviceInfo.alias !== 'Dryer');
+    await platform.checkMissing();
+    assert.equal(hb.calls.unregistered.length, 0, 'the second real list without it');
+    await platform.checkMissing();
+    assert.deepEqual(hb.calls.unregistered.map((a) => a.displayName), ['Dryer'], 'the third');
+    // Stopped: a check still running removes nothing
+    platform.stop();
+    const requests = hb.lg.requests.length;
+    await platform.checkMissing();
+    assert.equal(hb.lg.requests.length, requests);
+  });
+
   test('LG not answering for an appliance\'s details: its accessory shows a fault, and setup is tried again', async (t) => {
     const hb = await homebridge(t);
     await hb.start();

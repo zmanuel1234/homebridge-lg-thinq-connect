@@ -758,13 +758,20 @@ export class LaundryAccessory {
     this.checkControl(on ? 'start the oven' : 'stop the oven');
     const request = ++this.ovenRequests;
     if (!on) {
+      const startedAt = this.ovenStartedAt;
       this.ovenStartedAt = 0;
       if (this.ovenStartWaiting) {
         this.ovenStartWaiting = false;
         this.deps.log.info(`[${this.options.name}] Start cancelled before it was sent.`);
         return;
       }
-      return this.sendOperation('STOP', 'Sent stop.');
+      try {
+        return await this.sendOperation('STOP', 'Sent stop.');
+      } catch (err) {
+        // A refused STOP didn't stop it: another off tries again
+        if (this.ovenStartedAt === 0) { this.ovenStartedAt = startedAt; }
+        throw err;
+      }
     }
     if (this.ovenCleaning) { this.refuse('The oven is self-cleaning: it can\'t be started now.'); }
     if (!this.unit.operations.includes('START')) { this.refuse('This oven doesn\'t accept START through LG\'s API.'); }
@@ -786,14 +793,16 @@ export class LaundryAccessory {
     const mode = this.ovenMode;
     const payload = ovenStartPayload(this.unit, this.ovenTarget, mode, this.ovenPrefersF);
     const t = payload.temperature as { targetTemperature: number; unit: string };
+    const before = this.ovenStartedAt;
     const at = Date.now();
     this.ovenStartedAt = at;
     try {
       await this.sendPayload(payload, `${label}: ${mode ? `${stateLabel(mode).toLowerCase()}, ` : ''}${t.targetTemperature} °${t.unit}.`, 'START');
     } catch (err) {
-      // Refused by LG: not started, so a tap on heat sends it again and an off sends nothing. (A start
-      // LG didn't confirm returns normally: it may well have started, so it still counts.)
-      if (this.ovenStartedAt === at) { this.ovenStartedAt = 0; }
+      // Refused by LG: this one didn't start the oven, so it's as before it (no start: heat sends it
+      // again and off sends nothing; a refused temperature after a start: off still stops it). A start
+      // LG didn't confirm returns normally: it may well have started, so it still counts.
+      if (this.ovenStartedAt === at) { this.ovenStartedAt = before; }
       throw err;
     }
   }
