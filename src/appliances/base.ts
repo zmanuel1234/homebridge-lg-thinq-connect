@@ -103,6 +103,8 @@ export interface Part {
   readonly wasBusy?: boolean;
   /** For an appliance with two parts (a WashTower), which part an alert is about. */
   readonly alertKey?: string;
+  /** Its tile shows a fault while LG can't be reached (the others keep their last values). */
+  readonly showsFault?: boolean;
   stop(): void;
 }
 

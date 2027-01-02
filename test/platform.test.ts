@@ -180,7 +180,7 @@ function defineTests(hap: Hap): void {
     assert.equal(done.getCharacteristic(hap!.Characteristic.ConfiguredName).value, 'Washer Finished');
   });
 
-  test('an appliance removed from the account, or ignored, is removed from the Home app', async (t) => {
+  test('an ignored appliance is removed from the Home app right away', async (t) => {
     const hb = await homebridge(t);
     await hb.start();
     const cached = hb.calls.registered.splice(0);
@@ -197,6 +197,30 @@ function defineTests(hap: Hap): void {
     await hb.start(cached);
     assert.equal(hb.calls.unregistered.length, 0);
     assert.ok(hb.lines.some((l) => l.startsWith('error: Couldn\'t list your LG appliances: HTTP 503') && l.includes('Trying again in 1 min')));
+  });
+
+  test('LG unreachable at startup: a tap on a kept accessory gets "No Response" and a log line, not silence', async (t) => {
+    const hb = await homebridge(t);
+    await hb.start();
+    const cached = hb.calls.registered.splice(0);
+    hb.lg.devices[0].state = [{ runState: { currentState: 'RUNNING' }, timer: { remainHour: 0, remainMinute: 30 },
+      remoteControlEnable: { remoteControlEnabled: true }, location: { locationName: 'MAIN' } }];
+    hb.lg.failWith = [503, '', 'Service unavailable'];
+    const platform = await hb.start(cached, { allowControl: true });
+    const valve = cached[0].getService(S.Valve)!;
+    await assert.rejects(valve.getCharacteristic(C.Active).handleSetRequest(1));
+    assert.ok(hb.lines.some((l) => l.startsWith('warn: [Front Load Washer] Not set up yet')));
+    assert.equal(hb.lg.requests.filter((r) => r.method === 'POST').length, 0, 'nothing sent to LG');
+    // LG back: set up on the same accessories, with nothing of the "No Response" handlers left
+    hb.lg.failWith = null;
+    await platform.discover();
+    assert.equal(hb.calls.registered.length, 0, 'no new accessories');
+    const identify = cached[0].getService(S.AccessoryInformation)!.getCharacteristic(C.Identify);
+    await identify.handleSetRequest(true);
+    await valve.getCharacteristic(C.SetDuration).handleSetRequest(600);
+    await valve.getCharacteristic(C.Active).handleSetRequest(0);
+    assert.equal(hb.lg.requests.filter((r) => r.method === 'POST').length, 1, 'the tap (pause) reaches LG now');
+    assert.equal(hb.lines.filter((l) => l.includes('Not set up yet')).length, 1, 'no refusals after setup');
   });
 
   const until = async (check: () => boolean): Promise<void> => {
@@ -306,6 +330,70 @@ function defineTests(hap: Hap): void {
     assert.deepEqual(hb.calls.unregistered.map((a) => a.displayName), ['Front Load Washer', 'Dryer']);
   });
 
+  test('an appliance missing from a listing stays (with a fault) and is set up again when LG lists it again', async (t) => {
+    const hb = await homebridge(t);
+    await hb.start();
+    const cached = hb.calls.registered.splice(0);
+    const all = [...hb.lg.devices];
+    hb.lg.devices = all.filter((d) => d.deviceInfo.alias !== 'Dryer');
+    const platform = await hb.start(cached);
+    assert.equal(hb.calls.unregistered.length, 0, 'not removed after one listing without it');
+    assert.ok(hb.lines.some((l) => l.startsWith('warn: [Dryer] LG didn\'t list this appliance. It stays in the Home app')));
+    const valve = cached.find((a) => a.displayName === 'Dryer')!.getService(S.Valve)!;
+    assert.equal(valve.getCharacteristic(C.StatusFault).value, C.StatusFault.GENERAL_FAULT);
+    await assert.rejects(valve.getCharacteristic(C.Active).handleSetRequest(1));
+    assert.ok(hb.lines.some((l) => l.startsWith('warn: [Dryer] Not set up yet')));
+    await platform.checkMissing();
+    assert.equal(hb.calls.unregistered.length, 0, 'nor after two');
+    // Listed again: set up, on the same accessory
+    hb.lg.devices = all;
+    await platform.checkMissing();
+    assert.ok(hb.lines.includes('info: [Dryer] LG lists it again: setting it up.'));
+    assert.ok(platform.machines.some((m) => m.device.deviceInfo.alias === 'Dryer'));
+    assert.equal(hb.calls.registered.length, 0, 'no new accessory');
+    assert.equal(hb.calls.unregistered.length, 0);
+  });
+
+  test('an appliance missing from three listings in a row is removed', async (t) => {
+    const hb = await homebridge(t);
+    await hb.start();
+    const cached = hb.calls.registered.splice(0);
+    hb.lg.devices = hb.lg.devices.filter((d) => d.deviceInfo.alias !== 'Dryer');
+    const platform = await hb.start(cached);
+    await platform.checkMissing();
+    assert.equal(hb.calls.unregistered.length, 0);
+    await platform.checkMissing();
+    assert.deepEqual(hb.calls.unregistered.map((a) => a.displayName), ['Dryer']);
+    assert.ok(hb.lines.includes('info: Removed "Dryer": LG hasn\'t listed it 3 times in a row, so it\'s no longer on the account.'));
+    // Nothing missing any more: no further checks
+    const requests = hb.lg.requests.length;
+    await platform.checkMissing();
+    assert.equal(hb.lg.requests.length, requests);
+  });
+
+  test('an empty list while an appliance is missing isn\'t counted against it', async (t) => {
+    const hb = await homebridge(t);
+    await hb.start();
+    const cached = hb.calls.registered.splice(0);
+    const all = [...hb.lg.devices];
+    hb.lg.devices = all.filter((d) => d.deviceInfo.alias !== 'Dryer');
+    const platform = await hb.start(cached);
+    hb.lg.devices = [];
+    await platform.checkMissing();
+    await platform.checkMissing();
+    assert.equal(hb.calls.unregistered.length, 0, 'two empty lists after one without it: kept');
+    hb.lg.devices = all.filter((d) => d.deviceInfo.alias !== 'Dryer');
+    await platform.checkMissing();
+    assert.equal(hb.calls.unregistered.length, 0, 'the second real list without it');
+    await platform.checkMissing();
+    assert.deepEqual(hb.calls.unregistered.map((a) => a.displayName), ['Dryer'], 'the third');
+    // Stopped: a check still running removes nothing
+    platform.stop();
+    const requests = hb.lg.requests.length;
+    await platform.checkMissing();
+    assert.equal(hb.lg.requests.length, requests);
+  });
+
   test('LG not answering for an appliance\'s details: its accessory shows a fault, and setup is tried again', async (t) => {
     const hb = await homebridge(t);
     await hb.start();
@@ -367,7 +455,7 @@ function defineTests(hap: Hap): void {
     const machine = platform.machines[0];
     for (let i = 0; i < 3; i++) { await platform.poll(machine); }
     assert.ok(hb.lines.some((l) => l.startsWith('warn: [Front Load Washer] Couldn\'t get its state from LG: HTTP 401') && l.includes('Check the personal access token')));
-    assert.ok(hb.lines.some((l) => l.includes('Unreachable for 3 checks in a row')));
+    assert.ok(hb.lines.includes('warn: [Front Load Washer] Unreachable for 3 checks in a row; the Home app shows it with a fault until it answers.'));
     const valve = machine.units[0].valve;
     assert.equal(valve.getCharacteristic(C.StatusFault).value, C.StatusFault.GENERAL_FAULT);
     hb.lg.failWith = null;
@@ -508,6 +596,11 @@ function defineTests(hap: Hap): void {
     // Live updates reach it too
     platform.onLive({ deviceId: 'ac-1', pushType: 'DEVICE_STATUS', report: { temperature: { currentTemperature: 23, unit: 'C' } } });
     assert.equal(tile.getCharacteristic(C.CurrentTemperature).value, 23);
+    // Unreachable: the log says what the Home app really shows (its tiles have no fault)
+    hb.lg.failWith = [503, '', 'Service unavailable'];
+    const machine = platform.machines.find((m) => m.device.deviceId === 'ac-1')!;
+    for (let i = 0; i < 3; i++) { await platform.poll(machine); }
+    assert.ok(hb.lines.includes('warn: [Test air conditioner] Unreachable for 3 checks in a row; the Home app keeps showing its last values until it answers.'));
   });
 
   test('experimental on: a dishwasher is added as a cycle appliance', async (t) => {

@@ -246,9 +246,13 @@ meanwhile.
 
 **Scheduled checks.** The plugin also asks LG for each appliance's state: every 60 seconds while
 idle and every 30 seconds during a cycle, or every 10 and 2 minutes as a backup while live
-updates work. If LG can't be reached, the appliances stay in the Home app and show a fault after
-three failed checks; the plugin keeps trying. If the appliance list can't be fetched at startup,
-nothing is removed from the Home app.
+updates work. If LG can't be reached, the appliances stay in the Home app; after three failed
+checks washers, dryers and other cycle appliances show a fault, and the other types keep their last
+values. The plugin keeps trying. If the appliance list can't be fetched at startup, nothing is
+removed from the Home app, and a tap on an appliance that isn't set up yet gets "No Response". An
+appliance missing from LG's list is removed only after three lists in a row leave it out
+(meanwhile washers, dryers and other cycle appliances show a fault, and a tap gets "No Response");
+an appliance in the ignore list is removed right away.
 
 The plugin's only dependency is Homebridge's own helper for the settings page. It talks to LG's
 API and message server directly, with the requests and headers LG documents and uses in its own

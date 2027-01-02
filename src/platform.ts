@@ -153,6 +153,7 @@ class LaundryPart implements Part {
   constructor(readonly laundry: LaundryAccessory) {}
   get accessory() { return this.laundry.accessory; }
   get alertKey(): string { return this.laundry.unit.kind; }
+  readonly showsFault = true;
   wasBusy = false;
   get busy(): boolean { return !!(this.laundry.status?.running || this.laundry.status?.paused); }
   update(state: unknown): void {
@@ -194,7 +195,10 @@ export function untilNextEnergyCheck(now = new Date(), random = Math.random()): 
 
 /** Waits between tries to list the appliances after a failure, in seconds. */
 const DISCOVERY_RETRY = [60, 120, 300, 900];
-/** Empty listings in a row before accessories are removed (LG may answer empty during an outage). */
+/**
+ * Listings in a row without an appliance (or with none at all) before its accessories are removed:
+ * LG may leave appliances out of a listing during an outage.
+ */
 const EMPTY_LISTINGS_TO_REMOVE = 3;
 /** Seconds to wait after LG asks to slow down. */
 const RATE_LIMIT_RETRY = 600;
@@ -225,6 +229,12 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
   private setupTimer: NodeJS.Timeout | undefined;
   /** Successful listings in a row that came back empty while the Home app has accessories. */
   private emptyListings = 0;
+  /** Accessories of appliances missing from LG's listing, with how many listings in a row left them out. */
+  private readonly missing = new Map<string, number>();
+  private missingTimer: NodeJS.Timeout | undefined;
+  private missingTries = 0;
+  /** Accessories given "No Response" handlers by notReady, until their appliance is set up. */
+  private readonly notReadyMarked = new Set<string>();
   stopped = false;
 
   constructor(log: Logging, config: PlatformConfig | undefined, api: API, client?: Client) {
@@ -271,11 +281,13 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
     try {
       devices = await this.client.devices();
     } catch (err) {
+      this.notReady([...this.cached.values()]);
       this.retryDiscovery(`Couldn't list your LG appliances: ${(err as Error).message}`);
       return;
     }
     // An empty answer while the Home app has accessories may be a passing LG problem: confirm first
     if (!devices.length && this.cached.size && ++this.emptyListings < EMPTY_LISTINGS_TO_REMOVE) {
+      this.notReady([...this.cached.values()]);
       this.retryDiscovery('LG listed no appliances on this account.');
       return;
     }
@@ -315,16 +327,20 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
           if (acc.context.deviceId === device.deviceId) { active.add(uuid); }
         }
         this.markFault(device.deviceId);
+        this.notReady([...this.cached.values()].filter((a) => a.context.deviceId === device.deviceId));
         this.failedSetups.push(device);
       }
     }
 
-    // Only after a successful listing: a failed one must never empty the Home app
+    // Only after a successful listing: a failed one must never empty the Home app. An appliance that
+    // is listed but left out (ignored, or not supported) goes now; one missing from the listing only
+    // after it is missing EMPTY_LISTINGS_TO_REMOVE times in a row, as LG may leave one out for a while
+    const listed = new Set(devices.map((d) => d.deviceId));
     const stale = [...this.cached.values()].filter((a) => !active.has(a.UUID));
-    if (stale.length) {
-      this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale);
-      stale.forEach((a) => { this.cached.delete(a.UUID); this.log.info(`Removed "${a.displayName}": it's no longer on the LG account or is ignored.`); });
-    }
+    this.removeMissing(stale.filter((a) => listed.has(a.context.deviceId ?? '')), false);
+    const unlisted = stale.filter((a) => !listed.has(a.context.deviceId ?? ''));
+    // An empty listing got here only after EMPTY_LISTINGS_TO_REMOVE in a row: already confirmed
+    if (devices.length) { this.countMissing(unlisted); } else { this.removeMissing(unlisted, true); }
     if (this.failedSetups.length) { this.scheduleSetupRetry(); }
     if (this.machines.length) {
       this.startLive();
@@ -341,6 +357,116 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
     clearTimeout(this.discoveryTimer);
     this.discoveryTimer = setTimeout(() => { this.background(this.discover(), 'Finding appliances'); }, wait * 1000);
     this.discoveryTimer.unref?.();
+  }
+
+  /**
+   * Accessories kept from an earlier start that aren't set up (LG couldn't be reached, or the
+   * appliance is missing from its listing): a tap in the Home app gets "No Response" and a log line,
+   * instead of nothing. Setting the appliance up later replaces these handlers.
+   */
+  private notReady(accessories: PlatformAccessory<LaundryContext>[]): void {
+    const { Characteristic: C, HapStatusError, HAPStatus, Perms } = this.api.hap;
+    for (const acc of accessories) {
+      if (this.machines.some((m) => m.parts.some((p) => p.accessory === acc))) { continue; }
+      this.notReadyMarked.add(acc.UUID);
+      for (const service of acc.services) {
+        for (const ch of service.characteristics) {
+          if (!ch.props.perms.includes(Perms.PAIRED_WRITE) || ch.UUID === C.ConfiguredName.UUID || ch.UUID === C.Identify.UUID) { continue; }
+          ch.onSet(() => {
+            this.log.warn(`[${acc.displayName}] Not set up yet, as LG couldn't be reached or didn't list it: the tap was ignored. `
+              + 'It is tried again shortly.');
+            throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+          });
+        }
+      }
+    }
+  }
+
+  /** Before an appliance is set up: takes notReady's handlers off its accessories, so none is left behind. */
+  private clearNotReady(deviceId: string): void {
+    for (const acc of this.cached.values()) {
+      if (acc.context.deviceId !== deviceId || !this.notReadyMarked.delete(acc.UUID)) { continue; }
+      for (const service of acc.services) {
+        for (const ch of service.characteristics) { ch.removeOnSet(); }
+      }
+    }
+  }
+
+  private removeMissing(accessories: PlatformAccessory<LaundryContext>[], missing: boolean): void {
+    if (!accessories.length) { return; }
+    this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, accessories);
+    for (const a of accessories) {
+      this.cached.delete(a.UUID);
+      this.missing.delete(a.UUID);
+      this.notReadyMarked.delete(a.UUID);
+      this.log.info(missing
+        ? `Removed "${a.displayName}": LG hasn't listed it ${EMPTY_LISTINGS_TO_REMOVE} times in a row, so it's no longer on the account.`
+        : `Removed "${a.displayName}": it's ignored in the settings, or no longer supported.`);
+    }
+  }
+
+  /** Counts a listing without these accessories' appliances; removes them after enough in a row. */
+  private countMissing(accessories: PlatformAccessory<LaundryContext>[]): void {
+    const gone: PlatformAccessory<LaundryContext>[] = [];
+    for (const a of accessories) {
+      const times = (this.missing.get(a.UUID) ?? 0) + 1;
+      if (times >= EMPTY_LISTINGS_TO_REMOVE) {
+        gone.push(a);
+        continue;
+      }
+      this.missing.set(a.UUID, times);
+      if (times === 1) {
+        this.log.warn(`[${a.displayName}] LG didn't list this appliance. It stays in the Home app, and is removed only if `
+          + `LG leaves it out ${EMPTY_LISTINGS_TO_REMOVE} times in a row.`);
+      }
+    }
+    this.removeMissing(gone, true);
+    const waiting = [...this.missing.keys()].map((uuid) => this.cached.get(uuid)).filter((a) => a !== undefined);
+    for (const a of waiting) { if (a.context.deviceId) { this.markFault(a.context.deviceId); } }
+    this.notReady(waiting);
+    if (this.missing.size) { this.scheduleMissingCheck(); } else { this.missingTries = 0; }
+  }
+
+  private scheduleMissingCheck(): void {
+    if (this.stopped) { return; }
+    const wait = DISCOVERY_RETRY[Math.min(this.missingTries, DISCOVERY_RETRY.length - 1)];
+    this.missingTries++;
+    clearTimeout(this.missingTimer);
+    this.missingTimer = setTimeout(() => { this.background(this.checkMissing(), 'Checking for missing appliances'); }, wait * 1000);
+    this.missingTimer.unref?.();
+  }
+
+  /** Lists the appliances again for the missing ones: back ones are set up, still missing ones counted. */
+  async checkMissing(): Promise<void> {
+    if (this.stopped || !this.client || !this.missing.size) { return; }
+    let devices: Device[];
+    try {
+      devices = await this.client.devices();
+    } catch (err) {
+      this.log.debug(`Couldn't list your LG appliances to check for missing ones: ${(err as Error).message}`);
+      this.scheduleMissingCheck();
+      return;
+    }
+    if (this.stopped) { return; }
+    // An empty list may be a passing LG problem: it isn't counted against any appliance
+    if (!devices.length) {
+      this.scheduleMissingCheck();
+      return;
+    }
+    const back = new Set<string>();
+    for (const [uuid] of this.missing) {
+      const acc = this.cached.get(uuid);
+      const device = acc && devices.find((d) => d.deviceId === acc.context.deviceId);
+      if (!device) { continue; }
+      this.missing.delete(uuid);
+      if (!back.has(device.deviceId)) {
+        back.add(device.deviceId);
+        this.log.info(`[${device.deviceInfo.alias}] LG lists it again: setting it up.`);
+        this.failedSetups.push(device);
+      }
+    }
+    if (back.size) { await this.retrySetups(); }
+    this.countMissing([...this.missing.keys()].map((uuid) => this.cached.get(uuid)).filter((a) => a !== undefined));
   }
 
   /** Shows an appliance's cached accessories with a fault while it can't be set up. */
@@ -380,6 +506,7 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
         if (this.live) { await this.live.addDevice(device.deviceId); } else { this.startLive(); }
       } catch (err) {
         this.log.debug(`[${device.deviceInfo.alias}] Still couldn't set it up: ${(err as Error).message}`);
+        this.notReady([...this.cached.values()].filter((a) => a.context.deviceId === device.deviceId));
         this.failedSetups.push(device);
       }
     }
@@ -448,6 +575,7 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
   }
 
   private async setupLaundry(device: Device, active: Set<string>): Promise<void> {
+    this.clearNotReady(device.deviceId);
     const { alias, deviceType, modelName } = device.deviceInfo;
     const profile = await this.client!.profile(device.deviceId);
     const units = laundryUnits(deviceType, profile);
@@ -504,6 +632,7 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
 
   /** Any other appliance type (experimental): one accessory with the mapping for its type. */
   private async setupOther(device: Device, active: Set<string>): Promise<void> {
+    this.clearNotReady(device.deviceId);
     const { alias, deviceType, modelName } = device.deviceInfo;
     const profile = await this.client!.profile(device.deviceId);
     const mapping = mappingFor(deviceType, profile);
@@ -698,7 +827,10 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
       const msg = `[${name}] Couldn't get its state from LG: ${(err as Error).message}`;
       if (machine.failures === 1 || auth) { this.log.warn(msg); } else { this.log.debug(msg); }
       if (machine.failures === FAULT_AFTER) {
-        this.log.warn(`[${name}] Unreachable for ${FAULT_AFTER} checks in a row; the Home app shows it with a fault until it answers.`);
+        const shown = machine.parts.some((p) => p.showsFault)
+          ? 'the Home app shows it with a fault until it answers'
+          : 'the Home app keeps showing its last values until it answers';
+        this.log.warn(`[${name}] Unreachable for ${FAULT_AFTER} checks in a row; ${shown}.`);
       }
       if (machine.failures >= FAULT_AFTER) { machine.parts.forEach((p) => p.update(null)); }
     }
@@ -722,6 +854,7 @@ export class LGThinQPlatform implements DynamicPlatformPlugin {
   stop(): void {
     this.stopped = true;
     clearTimeout(this.discoveryTimer);
+    clearTimeout(this.missingTimer);
     clearTimeout(this.setupTimer);
     this.live?.stop();
     for (const m of this.machines) {

@@ -57,6 +57,7 @@ function defineTests(hap: Hap): void {
       acc, laundry, lines, sent,
       refreshes: () => refreshes,
       failSends: (err: Error) => { sendResult = () => Promise.reject(err); },
+      okSends: () => { sendResult = () => Promise.resolve({}); },
     };
   }
 
@@ -307,6 +308,97 @@ function defineTests(hap: Hap): void {
     assert.ok(fresh.lines.includes('info: [Oven] The oven is paused: resume it at the oven.'));
     assert.equal(fresh.sent.length, 1);
     assert.ok(!lines.some((l) => l.includes('Sent temperature') && l.includes('210')));
+  });
+
+  test('oven: off right after a start is never lost (a start still waiting is cancelled, one already sent is stopped)', async () => {
+    const lower = laundryUnits('DEVICE_OVEN', ovenProfile())[1];
+    const heat = (l: LaundryAccessory, on: boolean) => l.ovenThermostat!.getCharacteristic(C.TargetHeatingCoolingState)
+      .handleSetRequest(on ? C.TargetHeatingCoolingState.HEAT : C.TargetHeatingCoolingState.OFF);
+    const STOP = { operation: { ovenOperationMode: 'STOP' }, location: { locationName: 'LOWER' } };
+    // Off while the start still waits for a temperature from the same scene: nothing is sent at all
+    const a = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    a.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    const starting = heat(a.laundry, true);
+    await new Promise((r) => setTimeout(r, 50));
+    await heat(a.laundry, false);
+    await starting;
+    assert.deepEqual(a.sent, [], 'the waiting start was cancelled');
+    assert.ok(a.lines.includes('info: [Oven] Start cancelled before it was sent.'));
+    // A temperature chosen afterwards isn't sent either: nothing was started
+    await setTemp(a.laundry, 200);
+    assert.deepEqual(a.sent, []);
+    // Off a second after the start was sent, while LG still reports the oven idle: STOP is sent
+    const b = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    b.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    await heat(b.laundry, true);
+    assert.equal(b.sent.length, 1);
+    assert.equal((b.sent[0].operation as { ovenOperationMode: string }).ovenOperationMode, 'START');
+    b.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    await heat(b.laundry, false);
+    assert.deepEqual(b.sent.at(-1), STOP, 'stopped, though LG doesn\'t report it running yet');
+    assert.ok(b.lines.includes('info: [Oven] Sent stop.'));
+    // After that stop, a new temperature is kept for the next start, not sent as a start
+    await setTemp(b.laundry, 180);
+    assert.equal(b.sent.length, 2);
+    // Two starts in a row (a scene and a tap) send one START
+    const c = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    c.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    await Promise.all([heat(c.laundry, true), heat(c.laundry, true)]);
+    await heat(c.laundry, true);
+    assert.equal(c.sent.length, 1);
+    // The oven's main tile: off right after on also cancels or stops (LG doesn't report running yet)
+    const valve = (l: LaundryAccessory, x: ReturnType<typeof setup>) => x.acc.getService(S.Valve)!.getCharacteristic(C.Active);
+    const e = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    e.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    const tileStart = valve(e.laundry, e).handleSetRequest(1);
+    await new Promise((r) => setTimeout(r, 50));
+    await valve(e.laundry, e).handleSetRequest(0);
+    await tileStart;
+    assert.deepEqual(e.sent, [], 'the main tile\'s off cancelled the waiting start');
+    await valve(e.laundry, e).handleSetRequest(1);
+    assert.equal(e.sent.length, 1);
+    await valve(e.laundry, e).handleSetRequest(0);
+    assert.deepEqual(e.sent.at(-1), STOP, 'the main tile\'s off stopped a start LG doesn\'t report yet');
+    // An idle oven's main tile off does nothing, as before
+    await valve(e.laundry, e).handleSetRequest(0);
+    assert.equal(e.sent.length, 2);
+    // LG refusing the start: it doesn't count as started, so heat again sends it, and off sends nothing
+    const f = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    f.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    f.failSends(new ThinQError(400, '2302', 'Not possible'));
+    await assert.rejects(heat(f.laundry, true));
+    await heat(f.laundry, false);
+    assert.equal(f.sent.length, 1, 'no STOP after a refused start');
+    f.okSends();
+    await heat(f.laundry, true);
+    assert.equal(f.sent.length, 2);
+    assert.equal((f.sent[1].operation as { ovenOperationMode: string }).ovenOperationMode, 'START', 'sent again after the refusal');
+    // A refused temperature right after a start that worked: off still stops the oven
+    const g = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    g.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    await heat(g.laundry, true);
+    g.failSends(new ThinQError(400, '2302', 'Not possible'));
+    await assert.rejects(setTemp(g.laundry, 200));
+    g.okSends();
+    await valve(g.laundry, g).handleSetRequest(0);
+    assert.deepEqual(g.sent.at(-1), STOP, 'stopped, though the temperature after the start was refused');
+    // A refused STOP right after a start: another off tries again
+    const h = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    h.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    await heat(h.laundry, true);
+    h.failSends(new ThinQError(400, '2302', 'Not possible'));
+    await assert.rejects(heat(h.laundry, false));
+    h.okSends();
+    await heat(h.laundry, false);
+    assert.equal(h.sent.length, 3);
+    assert.deepEqual(h.sent.at(-1), STOP, 'the second off sent STOP again');
+    // Homebridge stopping while a start waits: it isn't sent afterwards
+    const d = setup({ name: 'Oven', allowControl: true }, undefined, lower);
+    d.laundry.update(laundryStatus(lower, ovenState('INITIAL', F(0))));
+    const late = heat(d.laundry, true);
+    d.laundry.stop();
+    await late;
+    assert.deepEqual(d.sent, []);
   });
 
   test('oven: refused without control allowed or remote control on; a °F-only oven; no temperature, no thermostat', async () => {

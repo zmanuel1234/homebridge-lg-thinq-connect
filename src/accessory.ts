@@ -161,6 +161,10 @@ export class LaundryAccessory {
   private ovenTargetHeldUntil = 0;
   /** When a start was last sent. */
   private ovenStartedAt = 0;
+  /** A start from the Home app waits OVEN_START_DELAY_MS before it's sent; an off meanwhile cancels it. */
+  private ovenStartWaiting = false;
+  /** Counts starts and stops from the Home app: a waiting start is sent only if nothing came after it. */
+  private ovenRequests = 0;
   /** The unit the oven shows, once it has reported one. */
   private ovenUnit: 'C' | 'F' | undefined;
   status: LaundryStatus | null = null;
@@ -746,22 +750,61 @@ export class LaundryAccessory {
   /** The oven thermostat set to heat (start at the set temperature) or off (stop). */
   private async setOvenHeat(on: boolean): Promise<void> {
     const s = this.status;
-    if (on === !!(s?.running || s?.paused)) { return; }
+    const reported = !!(s?.running || s?.paused);
+    // A start that is waiting, or was just sent and LG doesn't report yet, counts as on: an off then
+    // cancels or stops it, and a second on doesn't send it again
+    const starting = !reported && (this.ovenStartWaiting || this.ovenJustStarted);
+    if (on === (reported || starting)) { return; }
     this.checkControl(on ? 'start the oven' : 'stop the oven');
-    if (!on) { return this.sendOperation('STOP', 'Sent stop.'); }
+    const request = ++this.ovenRequests;
+    if (!on) {
+      const startedAt = this.ovenStartedAt;
+      this.ovenStartedAt = 0;
+      if (this.ovenStartWaiting) {
+        this.ovenStartWaiting = false;
+        this.deps.log.info(`[${this.options.name}] Start cancelled before it was sent.`);
+        return;
+      }
+      try {
+        return await this.sendOperation('STOP', 'Sent stop.');
+      } catch (err) {
+        // A refused STOP didn't stop it: another off tries again
+        if (this.ovenStartedAt === 0) { this.ovenStartedAt = startedAt; }
+        throw err;
+      }
+    }
     if (this.ovenCleaning) { this.refuse('The oven is self-cleaning: it can\'t be started now.'); }
     if (!this.unit.operations.includes('START')) { this.refuse('This oven doesn\'t accept START through LG\'s API.'); }
     // A scene or the thermostat screen may set the temperature in the same action: let it arrive first
+    this.ovenStartWaiting = true;
     await new Promise((r) => setTimeout(r, OVEN_START_DELAY_MS));
+    // Cancelled by an off (or Homebridge stopping) while waiting
+    if (request !== this.ovenRequests) { return; }
+    this.ovenStartWaiting = false;
     await this.sendOvenStart('Sent start');
+  }
+
+  /** A start was sent moments ago, and the oven isn't paused. */
+  private get ovenJustStarted(): boolean {
+    return Date.now() - this.ovenStartedAt < OVEN_RESEND_MS && !this.status?.paused;
   }
 
   private async sendOvenStart(label: string): Promise<void> {
     const mode = this.ovenMode;
     const payload = ovenStartPayload(this.unit, this.ovenTarget, mode, this.ovenPrefersF);
     const t = payload.temperature as { targetTemperature: number; unit: string };
-    this.ovenStartedAt = Date.now();
-    await this.sendPayload(payload, `${label}: ${mode ? `${stateLabel(mode).toLowerCase()}, ` : ''}${t.targetTemperature} °${t.unit}.`, 'START');
+    const before = this.ovenStartedAt;
+    const at = Date.now();
+    this.ovenStartedAt = at;
+    try {
+      await this.sendPayload(payload, `${label}: ${mode ? `${stateLabel(mode).toLowerCase()}, ` : ''}${t.targetTemperature} °${t.unit}.`, 'START');
+    } catch (err) {
+      // Refused by LG: this one didn't start the oven, so it's as before it (no start: heat sends it
+      // again and off sends nothing; a refused temperature after a start: off still stops it). A start
+      // LG didn't confirm returns normally: it may well have started, so it still counts.
+      if (this.ovenStartedAt === at) { this.ovenStartedAt = before; }
+      throw err;
+    }
   }
 
   /**
@@ -774,8 +817,7 @@ export class LaundryAccessory {
     this.ovenTarget = celsius;
     this.ovenTargetHeldUntil = Date.now() + OVEN_TARGET_HOLD_MS;
     const cooking = !!s?.running && !this.ovenCleaning;
-    const justStarted = Date.now() - this.ovenStartedAt < OVEN_RESEND_MS && !s?.paused;
-    if (!cooking && !justStarted) { return; }
+    if (!cooking && !this.ovenJustStarted) { return; }
     this.checkControl('change the oven temperature');
     await this.sendOvenStart('Sent temperature');
   }
@@ -828,6 +870,9 @@ export class LaundryAccessory {
   private async setActive(value: CharacteristicValue): Promise<void> {
     const s = this.status;
     const wantOn = value === 1 || value === true;
+    // An oven's off right after a start: LG doesn't report it running yet, so the check below would
+    // drop it; setOvenHeat cancels a waiting start or stops a just-sent one (and otherwise does nothing)
+    if (this.ovenThermostat && !wantOn && !s?.running && !s?.paused) { return this.setOvenHeat(false); }
     if (wantOn === !!s?.running) { return; }
     // Already sent, LG hasn't reported it yet: don't send it again
     if (this.pending && this.pending.on === wantOn && Date.now() <= this.pending.until) { return; }
@@ -852,6 +897,9 @@ export class LaundryAccessory {
 
   stop(): void {
     clearTimeout(this.inferredTimer);
+    // A start still waiting isn't sent after Homebridge stops
+    this.ovenRequests++;
+    this.ovenStartWaiting = false;
   }
 }
 
